@@ -25,8 +25,11 @@ public partial class PasswordManagerDialog : FluentWindow
     private void RefreshList()
     {
         var passwords = PasswordStore.Load();
-        PasswordList.Items.Clear();
-        for (var i = 0; i < passwords.Count; i++) PasswordList.Items.Add(new PasswordEntry(passwords[i], i + 1));
+        // 一次性整体赋值，避免逐条 Items.Add 触发 N 次集合变更通知与容器生成
+        // （逐条添加在长列表上会反复让 ScrollViewer 重新测量）。
+        var entries = new List<PasswordEntry>(passwords.Count);
+        for (var i = 0; i < passwords.Count; i++) entries.Add(new PasswordEntry(passwords[i], i + 1));
+        PasswordList.ItemsSource = entries;
         CountText.Text = $"已保存 {passwords.Count} / {PasswordStore.MaxPasswords} 个密码。" +
             (AppStorage.IsPortable ? "主密码加密，随 U 盘携带。" : "密码使用当前 Windows 用户的加密保护。");
         if (AppStorage.IsPortable && PasswordStore.PortableVault.RecoveredBackup)

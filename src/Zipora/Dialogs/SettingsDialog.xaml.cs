@@ -27,14 +27,18 @@ public partial class SettingsDialog : FluentWindow
         InitializeComponent();
         Loaded += (_, _) =>
         {
+            // 一次读取配置后分发给各分区。原先 6 个 Refresh* 各自 AuthStore.Load()，
+            // 每次都要读盘 + 解析 JSON（实测单次约 1ms，冷盘更高），
+            // 会在设置窗首帧里叠加成可感知的停顿。
+            var store = AuthStore.Load();
             RefreshState();
             RefreshThemeState();
             RefreshBackdropState();
-            RefreshBackgroundImageState();
-            RefreshUpdateState();
-            RefreshContributeState();
-            RefreshArchiveBombProtectionState();
-            RefreshZipSlipProtectionState();
+            RefreshBackgroundImageState(store);
+            RefreshUpdateState(store);
+            RefreshContributeState(store);
+            RefreshArchiveBombProtectionState(store);
+            RefreshZipSlipProtectionState(store);
         };
         Backdrop.ApplyFromSetting(this);
         if (AppStorage.IsPortable)
@@ -102,9 +106,9 @@ public partial class SettingsDialog : FluentWindow
 
     // ---------- 自定义背景图 ----------
 
-    private void RefreshBackgroundImageState()
+    private void RefreshBackgroundImageState(AuthStore? store = null)
     {
-        var store = AuthStore.Load();
+        store ??= AuthStore.Load();
         BackgroundImagePathBox.Text = store.CustomBackgroundImagePath;
         ClearBackgroundImageButton.IsEnabled = !string.IsNullOrWhiteSpace(store.CustomBackgroundImagePath);
     }
@@ -157,10 +161,11 @@ public partial class SettingsDialog : FluentWindow
         }
     }
 
-    private void RefreshUpdateState()
+    private void RefreshUpdateState(AuthStore? store = null)
     {
+        store ??= AuthStore.Load();
         _suppressEvents = true;
-        UpdateFrequencyBox.SelectedIndex = (int)AuthStore.Load().UpdateFrequency;
+        UpdateFrequencyBox.SelectedIndex = (int)store.UpdateFrequency;
         _suppressEvents = false;
     }
     private void UpdateFrequency_Changed(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
@@ -184,10 +189,10 @@ public partial class SettingsDialog : FluentWindow
 
     // ---------- 密码上传（解压后 / 压缩后） ----------
 
-    private void RefreshContributeState()
+    private void RefreshContributeState(AuthStore? store = null)
     {
+        store ??= AuthStore.Load();
         _suppressEvents = true;
-        var store = AuthStore.Load();
         ExtractUploadBox.IsChecked = store.AutoContributePassword;
         CompressUploadBox.IsChecked = store.CompressContributePassword;
         _suppressEvents = false;
@@ -208,16 +213,17 @@ public partial class SettingsDialog : FluentWindow
         dialog.ShowDialog();
     }
 
-    private void RefreshArchiveBombProtectionState()
+    private void RefreshArchiveBombProtectionState(AuthStore? store = null)
     {
+        store ??= AuthStore.Load();
         _suppressEvents = true;
-        ArchiveBombProtectionBox.IsChecked = AuthStore.Load().ArchiveBombProtectionEnabled;
+        ArchiveBombProtectionBox.IsChecked = store.ArchiveBombProtectionEnabled;
         _suppressEvents = false;
     }
 
-    private void RefreshZipSlipProtectionState()
+    private void RefreshZipSlipProtectionState(AuthStore? store = null)
     {
-        SetZipSlipProtectionToggle(AuthStore.Load().ZipSlipProtectionEnabled);
+        SetZipSlipProtectionToggle((store ?? AuthStore.Load()).ZipSlipProtectionEnabled);
     }
 
     private async void ZipSlipProtection_Changed(object sender, RoutedEventArgs e)

@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media.Animation;
 using Microsoft.Win32;
 
 using Zipora.Services;
@@ -43,6 +44,10 @@ public partial class CreateArchiveDialog : Wpf.Ui.Controls.FluentWindow
 
     /// <summary>全局「压缩后上传密码」开关（设置页控制）作为对话框默认勾选。</summary>
     private readonly bool _compressContribute;
+
+    /// <summary>「加密文件名」行的展开状态与动画版本（快速切换格式时让旧回调失效）。</summary>
+    private bool _encryptHeadersShown;
+    private int _encryptHeadersVersion;
 
     private const string DefaultFileName = "新建压缩";
 
@@ -132,7 +137,11 @@ public partial class CreateArchiveDialog : Wpf.Ui.Controls.FluentWindow
         PasswordBox.IsEnabled = encrypting;
         ConfirmBox.IsEnabled = encrypting;
         SavedPasswordButton.IsEnabled = encrypting && (SavedPasswordList.Items.Count > 0 || PasswordStore.NeedsUnlock);
-        EncryptHeadersCheck.IsEnabled = encrypting && (CurrentFormat.Format == "7z" || CurrentFormat.Format == "sfx");
+        // 文件名加密仅 7z / 自解压支持：其余格式整行收起，而不是留一个不可用的灰项。
+        bool headersSupported = encrypting && (CurrentFormat.Format == "7z" || CurrentFormat.Format == "sfx");
+        EncryptHeadersCheck.IsEnabled = headersSupported;
+        SetEncryptHeadersVisible(headersSupported);
+        if (!headersSupported) EncryptHeadersCheck.IsChecked = false;
         if (!encrypting)
         {
             PasswordBox.Password = "";
@@ -141,6 +150,80 @@ public partial class CreateArchiveDialog : Wpf.Ui.Controls.FluentWindow
             SavedPasswordPopup.IsOpen = false;
         }
         UpdateUploadCheck();
+    }
+
+    /// <summary>按真实高度展开/收起「加密文件名」，窗口随内容平滑改变高度。</summary>
+    private void SetEncryptHeadersVisible(bool visible)
+    {
+        if (_encryptHeadersShown == visible) return;
+        _encryptHeadersShown = visible;
+        int version = ++_encryptHeadersVersion;
+        var host = EncryptHeadersHost;
+        host.BeginAnimation(FrameworkElement.HeightProperty, null);
+        host.BeginAnimation(UIElement.OpacityProperty, null);
+        host.Opacity = 1;
+
+        if (visible)
+        {
+            host.Visibility = Visibility.Visible;
+            host.Height = double.NaN;
+            host.UpdateLayout();
+            double target = host.ActualHeight;
+            if (!Motion.Enabled || target < 0.5)
+            {
+                host.Height = double.NaN;
+                return;
+            }
+
+            host.Height = 0;
+            var grow = new DoubleAnimation(0, target, TimeSpan.FromMilliseconds(180))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            };
+            grow.Completed += (_, _) =>
+            {
+                if (version != _encryptHeadersVersion) return;
+                host.BeginAnimation(FrameworkElement.HeightProperty, null);
+                host.Height = double.NaN;
+            };
+            host.BeginAnimation(FrameworkElement.HeightProperty, grow);
+
+            var fadeIn = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                FillBehavior = FillBehavior.Stop,
+            };
+            host.BeginAnimation(UIElement.OpacityProperty, fadeIn);
+            return;
+        }
+
+        double current = host.ActualHeight;
+        if (!Motion.Enabled || current < 0.5)
+        {
+            host.Height = 0;
+            host.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var shrink = new DoubleAnimation(current, 0, TimeSpan.FromMilliseconds(150))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+        };
+        shrink.Completed += (_, _) =>
+        {
+            if (version != _encryptHeadersVersion) return;
+            host.BeginAnimation(FrameworkElement.HeightProperty, null);
+            host.Height = 0;
+            host.Visibility = Visibility.Collapsed;
+        };
+        host.BeginAnimation(FrameworkElement.HeightProperty, shrink);
+
+        var fadeOut = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(140))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            FillBehavior = FillBehavior.Stop,
+        };
+        host.BeginAnimation(UIElement.OpacityProperty, fadeOut);
     }
 
     private void UpdateVolumeControls()
@@ -304,7 +387,8 @@ public partial class CreateArchiveDialog : Wpf.Ui.Controls.FluentWindow
             _ => 5,
         };
         Password = pwd.Length > 0 ? pwd : null;
-        EncryptHeaders = EncryptHeadersCheck.IsChecked == true && Password != null;
+        EncryptHeaders = EncryptHeadersCheck.IsChecked == true && Password != null
+            && (f.Format == "7z" || f.Format == "sfx");
         UploadToCloud = Password != null && UploadCheck.IsChecked == true;
         VolumeSizeBytes = volumeSizeBytes;
         DialogResult = true;

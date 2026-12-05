@@ -5,6 +5,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
+using System.Runtime.CompilerServices;
 
 namespace Zipora.Behaviors;
 
@@ -22,32 +23,42 @@ public static class AutoHideScrollBars
     public static void SetEnabled(DependencyObject element, bool value) => element.SetValue(EnabledProperty, value);
     public static bool GetEnabled(DependencyObject element) => (bool)element.GetValue(EnabledProperty);
 
-    private static readonly Dictionary<FrameworkElement, State> States = new();
+    // 弱键表：原先的 Dictionary 强引用宿主元素，关掉的窗口（设置、密码管理等）
+    // 会连同整棵视觉树一起被留住，反复开关窗口后内存只增不减。
+    private static readonly ConditionalWeakTable<FrameworkElement, State> States = new();
 
     private static void OnEnabledChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
         if (d is not FrameworkElement host) return;
         if ((bool)e.NewValue)
         {
-            if (!States.ContainsKey(host)) States.Add(host, new State(host));
+            States.Remove(host);
+            States.Add(host, new State(host));
         }
-        else if (States.Remove(host, out var state))
+        else if (States.TryGetValue(host, out var state))
         {
             state.Dispose();
+            States.Remove(host);
         }
     }
 
     private sealed class State : IDisposable
     {
+        /// <summary>计时器改成固定小步轮询，取代每次活动 Stop()+Start() 的重启方式。</summary>
+        private const int PollIntervalMs = 250;
+        /// <summary>最后一次滚动/靠近边缘之后，滚动条还需保持可见的时长。</summary>
+        private const int HideDelayMs = 1150;
+
         private readonly FrameworkElement _host;
         private readonly DispatcherTimer _hideTimer;
         private readonly List<ScrollBar> _bars = new();
         private bool _dragging;
+        private long _lastActivity;
 
         public State(FrameworkElement host)
         {
             _host = host;
-            _hideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1150) };
+            _hideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(PollIntervalMs) };
             _hideTimer.Tick += (_, _) => Hide();
             _host.Loaded += Host_Loaded;
             _host.Unloaded += Host_Unloaded;
@@ -98,20 +109,24 @@ public static class AutoHideScrollBars
         {
             foreach (var bar in _bars)
                 if (bar.IsVisible) Animate(bar, 1);
-            _hideTimer.Stop();
-            if (!_dragging) _hideTimer.Start();
+            if (!_dragging) ScheduleHide();
         }
 
         private void ScheduleHide()
         {
-            _hideTimer.Stop();
-            _hideTimer.Start();
+            // 鼠标在宿主上持续移动时这里每帧都会被调用。原实现每帧 Stop()+Start()
+            // 重启计时器；这里改为只记录最后活动时间，计时器已经在跑就不再动它，
+            // 由 Tick 自己判断「距上次活动是否已满一个周期」，既省掉每帧重启，
+            // 又保证是最后一次活动之后才隐藏。
+            _lastActivity = Environment.TickCount64;
+            if (!_hideTimer.IsEnabled) _hideTimer.Start();
         }
 
         private void Hide()
         {
-            _hideTimer.Stop();
             if (_dragging) return;
+            if (Environment.TickCount64 - _lastActivity < HideDelayMs) return;
+            _hideTimer.Stop();
             foreach (var bar in _bars)
                 if (!bar.IsMouseOver) Animate(bar, 0);
         }

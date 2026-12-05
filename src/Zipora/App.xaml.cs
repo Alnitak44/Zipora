@@ -15,6 +15,12 @@ public partial class App : Application
     /// <summary>右键「新建压缩包」传入的待压缩文件列表（可为空）。</summary>
     internal static System.Collections.Generic.List<string> CliCreateFiles = new();
 
+    /// <summary>右键「压缩为 xxx.zip / .7z」传入的目标格式（null 表示不执行静默压缩）。</summary>
+    internal static string? CliCompressFormat;
+
+    /// <summary>右键「压缩为 …」传入的待压缩文件/文件夹列表。</summary>
+    internal static System.Collections.Generic.List<string> CliCompressFiles = new();
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -92,14 +98,70 @@ public partial class App : Application
             }
         }
 
+        // 右键「压缩为 xxx.zip / xxx.7z」：格式 + 选中的文件/文件夹，直接开始压缩
+        int compressIdx = -1;
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i].Equals("--compress-here", System.StringComparison.OrdinalIgnoreCase)) { compressIdx = i; break; }
+        }
+        if (compressIdx >= 0 && compressIdx + 1 < args.Length)
+        {
+            string format = args[compressIdx + 1].Trim().TrimStart('.').ToLowerInvariant();
+            if (format is "zip" or "7z")
+            {
+                CliCompressFormat = format;
+                for (int i = compressIdx + 2; i < args.Length; i++)
+                    if (args[i].Length > 0) CliCompressFiles.Add(args[i]);
+            }
+        }
+
         // 支持命令行参数直接打开压缩包：Zipora.exe <archive>（右键子菜单同样携带该参数）
-        // 注意：--create 模式下文件列表是待压缩内容，不当作压缩包打开
-        string? archive = createIdx < 0 ? args.FirstOrDefault(a => File.Exists(a)) : null;
+        // 注意：--create / --compress-here 模式下文件列表是待压缩内容，不当作压缩包打开
+        string? archive = createIdx < 0 && compressIdx < 0 ? args.FirstOrDefault(a => File.Exists(a)) : null;
         InstallationLifetime.Register();
+
+        // 右键「压缩为 …」是纯后台动作：不创建主窗口，只弹一个进度窗口，
+        // 完成或取消后直接退出。这样可以避免「窗口刚显示就被关闭」时
+        // WPF-UI 的窗口边框初始化竞态（WindowChromeWorker 空引用）。
+        if (CliCompressFormat is { } explorerFormat && CliCompressFiles.Count > 0)
+        {
+            RunCompressFromExplorer(explorerFormat, CliCompressFiles.ToList());
+            return;
+        }
+
         var window = new MainWindow(archive);
         if (AppStorage.IsPortable) window.Title = "Zipora Portable";
         window.Show();
         ShutdownMode = ShutdownMode.OnLastWindowClose;
+    }
+
+    /// <summary>右键「压缩为 xxx.zip / xxx.7z」的独立执行路径（无主窗口）。</summary>
+    private void RunCompressFromExplorer(string format, System.Collections.Generic.List<string> sources)
+    {
+        try
+        {
+            string outFile = Services.ExplorerCompressPlan.ResolveOutputPath(sources, format);
+            var engine = new Services.SevenZipEngine(
+                System.IO.Path.Combine(AppContext.BaseDirectory, "7zip", "7z.exe"));
+            var dialog = new CreateProgressDialog(System.IO.Path.GetFileName(outFile),
+                (ct, progress) => engine.CreateAsync(sources, outFile, format, null, 5, false, null, progress, ct))
+            {
+                WindowStartupLocation = WindowStartupLocation.CenterScreen,
+            };
+            dialog.ShowDialog();
+
+            var result = dialog.Result;
+            if (result is { Success: false, Cancelled: false })
+                NoticeDialog.Show("创建压缩包失败", result.Message, NoticeKind.Error);
+        }
+        catch (Exception ex)
+        {
+            NoticeDialog.Show("创建压缩包失败", ex.Message, NoticeKind.Error);
+        }
+        finally
+        {
+            Shutdown(0);
+        }
     }
 
     protected override void OnExit(ExitEventArgs e)

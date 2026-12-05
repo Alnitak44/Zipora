@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstring>
 #include <cwctype>
+#include <iterator>
 #include <new>
 #include <string>
 #include <vector>
@@ -20,7 +21,19 @@ namespace
     constexpr CLSID CLSID_ZiporaExplorerCommand =
         { 0xb53761d2, 0x18a8, 0x4c23, { 0xb6, 0xa6, 0x94, 0x8c, 0x2f, 0xbe, 0x8f, 0x4a } };
 
-    enum class CommandKind { Root, Open, ExtractHere, ExtractDesktop, ExtractPick, Create };
+    enum class CommandKind { Root, Open, ExtractHere, ExtractDesktop, ExtractPick, Create, CompressZip, Compress7z };
+
+    // 子菜单显示顺序与枚举值解耦：新增命令不改变既有命令的 CanonicalName。
+    constexpr CommandKind kMenuOrder[] = {
+        CommandKind::CompressZip,
+        CommandKind::Compress7z,
+        CommandKind::Create,
+        CommandKind::Open,
+        CommandKind::ExtractHere,
+        CommandKind::ExtractDesktop,
+        CommandKind::ExtractPick,
+    };
+    constexpr ULONG kChildCount = static_cast<ULONG>(std::size(kMenuOrder));
 
     std::wstring AllocString(const wchar_t* value, LPWSTR* output)
     {
@@ -125,10 +138,47 @@ namespace
         const auto paths = GetPaths(items);
         if (kind == CommandKind::Root) return !paths.empty();
         if (kind == CommandKind::Create) return !paths.empty();
+        if (kind == CommandKind::CompressZip || kind == CommandKind::Compress7z) return !paths.empty();
         return paths.size() == 1 && IsArchive(paths.front());
     }
 
-    const wchar_t* Title(CommandKind kind)
+    std::wstring TrimTrailingSeparators(std::wstring path)
+    {
+        while (path.size() > 1 && (path.back() == L'\\' || path.back() == L'/')) path.pop_back();
+        return path;
+    }
+
+    std::wstring LeafName(const std::wstring& path)
+    {
+        const auto trimmed = TrimTrailingSeparators(path);
+        const auto slash = trimmed.find_last_of(L"\\/");
+        return slash == std::wstring::npos ? trimmed : trimmed.substr(slash + 1);
+    }
+
+    /// <summary>「压缩为 xxx」里的 xxx：单个文件去掉扩展名，文件夹保留原名。</summary>
+    std::wstring ItemStem(const std::wstring& path)
+    {
+        std::wstring name = LeafName(path);
+        const DWORD attributes = GetFileAttributesW(path.c_str());
+        const bool directory = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        if (!directory)
+        {
+            const auto dot = name.find_last_of(L'.');
+            if (dot != std::wstring::npos && dot > 0) name = name.substr(0, dot);
+        }
+        return name;
+    }
+
+    /// <summary>多选时用第一个项目的父文件夹名，和 Bandizip 的命名习惯一致。</summary>
+    std::wstring ParentStem(const std::wstring& path)
+    {
+        const auto trimmed = TrimTrailingSeparators(path);
+        const auto slash = trimmed.find_last_of(L"\\/");
+        if (slash == std::wstring::npos || slash == 0) return L"压缩包";
+        return LeafName(trimmed.substr(0, slash));
+    }
+
+    std::wstring Title(CommandKind kind, IShellItemArray* items)
     {
         switch (kind)
         {
@@ -138,6 +188,15 @@ namespace
         case CommandKind::ExtractDesktop: return L"解压到桌面";
         case CommandKind::ExtractPick: return L"解压到…";
         case CommandKind::Create: return L"新建压缩包";
+        case CommandKind::CompressZip:
+        case CommandKind::Compress7z:
+        {
+            const auto paths = GetPaths(items);
+            std::wstring stem = paths.empty() ? L"压缩包"
+                : (paths.size() == 1 ? ItemStem(paths.front()) : ParentStem(paths.front()));
+            if (stem.empty()) stem = L"压缩包";
+            return L"压缩为 " + stem + (kind == CommandKind::CompressZip ? L".zip" : L".7z");
+        }
         }
         return L"Zipora";
     }
@@ -163,6 +222,11 @@ namespace
         case CommandKind::ExtractPick: arguments = L"--extract-pick " + Quote(paths.front()); break;
         case CommandKind::Create:
             arguments = L"--create";
+            for (const auto& path : paths) arguments += L" " + Quote(path);
+            break;
+        case CommandKind::CompressZip:
+        case CommandKind::Compress7z:
+            arguments = kind == CommandKind::CompressZip ? L"--compress-here zip" : L"--compress-here 7z";
             for (const auto& path : paths) arguments += L" " + Quote(path);
             break;
         default: return E_NOTIMPL;
@@ -200,7 +264,8 @@ namespace
         IFACEMETHODIMP_(ULONG) AddRef() override { return ++references_; }
         IFACEMETHODIMP_(ULONG) Release() override { const auto count = --references_; if (count == 0) delete this; return count; }
         IFACEMETHODIMP Next(ULONG count, IExplorerCommand** commands, ULONG* fetched) override;
-        IFACEMETHODIMP Skip(ULONG count) override { index_ = std::min(index_ + count, 5ul); return index_ == 5 ? S_FALSE : S_OK; }
+        // windows.h 的 min 宏会吃掉 std::min，这里必须写成 (std::min)(...)。
+        IFACEMETHODIMP Skip(ULONG count) override { index_ = (std::min)(index_ + count, kChildCount); return index_ == kChildCount ? S_FALSE : S_OK; }
         IFACEMETHODIMP Reset() override { index_ = 0; return S_OK; }
         IFACEMETHODIMP Clone(IEnumExplorerCommand** clone) override
         {
@@ -233,7 +298,7 @@ namespace
         }
         IFACEMETHODIMP_(ULONG) AddRef() override { return ++references_; }
         IFACEMETHODIMP_(ULONG) Release() override { const auto count = --references_; if (count == 0) delete this; return count; }
-        IFACEMETHODIMP GetTitle(IShellItemArray*, LPWSTR* title) override { return CopyString(Title(kind_), title); }
+        IFACEMETHODIMP GetTitle(IShellItemArray* items, LPWSTR* title) override { return CopyString(Title(kind_, items).c_str(), title); }
         IFACEMETHODIMP GetIcon(IShellItemArray*, LPWSTR* icon) override
         {
             const auto location = ZiporaIconLocation();
@@ -273,9 +338,9 @@ namespace
         if (commands == nullptr) return E_POINTER;
         if (count != 1 && fetched == nullptr) return E_POINTER;
         ULONG returned = 0;
-        while (returned < count && index_ < 5)
+        while (returned < count && index_ < kChildCount)
         {
-            commands[returned] = new (std::nothrow) ExplorerCommand(static_cast<CommandKind>(index_ + 1));
+            commands[returned] = new (std::nothrow) ExplorerCommand(kMenuOrder[index_]);
             if (commands[returned] == nullptr) break;
             ++returned;
             ++index_;

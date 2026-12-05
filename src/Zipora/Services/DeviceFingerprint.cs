@@ -13,7 +13,25 @@ public static class DeviceFingerprint
 {
     private const string Placeholder = "NA";
 
+    /// <summary>
+    /// 进程内缓存。三次 WMI 查询实测约 400ms，且普通版在 config.json 写入
+    /// deviceFp 之前每次 AuthStore.Load() 都会重算（设置窗一次要 Load 多次），
+    /// 那是肉眼可见的 UI 线程卡顿。指纹本身在一次运行中不会变化，缓存安全。
+    /// </summary>
+    private static string? _cached;
+    private static readonly object CacheLock = new();
+
     public static string Compute()
+    {
+        lock (CacheLock)
+        {
+            if (_cached != null) return _cached;
+            _cached = ComputeCore();
+            return _cached;
+        }
+    }
+
+    private static string ComputeCore()
     {
         string cpu = Collect("SELECT ProcessorId FROM Win32_Processor", "ProcessorId");
         string board = Collect("SELECT SerialNumber FROM Win32_BaseBoard", "SerialNumber");

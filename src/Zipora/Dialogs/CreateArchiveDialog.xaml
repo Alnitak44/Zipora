@@ -88,35 +88,19 @@
                         <TextBlock Text="设置压缩密码" Style="{StaticResource FieldLabel}" Margin="1,10,0,4"/>
                         <UniformGrid Columns="2" Height="34" VerticalAlignment="Top">
                             <Grid x:Name="PasswordInputGrid" Height="34" VerticalAlignment="Top" Margin="0,0,4,0">
-                                <ui:PasswordBox x:Name="PasswordBox" Height="34" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Padding="34,8,34,2"
+                                <ui:PasswordBox x:Name="PasswordBox" Height="34" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Padding="12,0,64,0"
                                                 PasswordChanged="PasswordBox_PasswordChanged"/>
-                                <Button x:Name="SavedPasswordButton" Width="16" Height="16"
-                                        Padding="0" Focusable="False"
-                                        HorizontalAlignment="Left" VerticalAlignment="Center" Margin="5,0,0,0"
-                                        ToolTip="展开常用密码" Click="ToggleSavedPasswords_Click" Panel.ZIndex="1">
-                                <Button.Style>
-                                    <Style TargetType="Button">
-                                        <Setter Property="Template">
-                                            <Setter.Value>
-                                                <ControlTemplate TargetType="Button">
-                                                    <Border x:Name="Surface" Background="Transparent" CornerRadius="3">
-                                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                                    </Border>
-                                                    <ControlTemplate.Triggers>
-                                                        <Trigger Property="IsMouseOver" Value="True">
-                                                            <Setter TargetName="Surface" Property="Background" Value="{DynamicResource ZiporaHoverBackground}"/>
-                                                        </Trigger>
-                                                        <Trigger Property="IsEnabled" Value="False">
-                                                            <Setter TargetName="Surface" Property="Opacity" Value="0.5"/>
-                                                        </Trigger>
-                                                    </ControlTemplate.Triggers>
-                                                </ControlTemplate>
-                                            </Setter.Value>
-                                        </Setter>
-                                    </Style>
-                                </Button.Style>
-                                <ui:SymbolIcon Symbol="ChevronUp20" FontSize="12"/>
-                                </Button>
+                                <ui:Button x:Name="SavedPasswordButton" Width="24" Height="24"
+                                           Padding="0" Focusable="False" Cursor="Hand"
+                                           Appearance="Secondary" Background="Transparent" BorderThickness="0"
+                                           MouseOverBackground="{DynamicResource SubtleFillColorSecondaryBrush}"
+                                           PressedBackground="{DynamicResource SubtleFillColorTertiaryBrush}"
+                                           CornerRadius="4" FontSize="14"
+                                           HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,1,32,0"
+                                           ToolTip="常用密码" Click="ToggleSavedPasswords_Click" Panel.ZIndex="1">
+                                    <ui:SymbolIcon Symbol="History20" FontSize="14"
+                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                </ui:Button>
                                 <Popup x:Name="SavedPasswordPopup" Placement="Top" PlacementTarget="{Binding ElementName=PasswordInputGrid}"
                                        StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
                                     <Border Style="{StaticResource FlyoutCard}" Padding="8" MinWidth="260" MaxHeight="180">
@@ -127,10 +111,12 @@
                             <ui:PasswordBox x:Name="ConfirmBox" Height="34" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Margin="4,0,0,0"
                                             ToolTip="再次输入密码"/>
                         </UniformGrid>
-                        <CheckBox x:Name="EncryptHeadersCheck" Content="加密文件名（仅 7z / 自解压支持）"
-                                  Margin="1,8,0,0"/>
+                        <Border x:Name="EncryptHeadersHost" ClipToBounds="True" Height="0" Visibility="Collapsed">
+                            <CheckBox x:Name="EncryptHeadersCheck" Content="加密文件名" Margin="1,8,0,0"/>
+                        </Border>
                         <CheckBox x:Name="UploadCheck"
-                                  Content="压缩完成后，把此压缩包密码上传到云端共享（计入每日贡献次数）"
+                                  Content="压缩完成后分享密码"
+                                  ToolTip="把此压缩包密码上传到云端共享，计入每日贡献次数"
                                   IsChecked="True" Margin="1,4,0,0"/>
                     </StackPanel>
 

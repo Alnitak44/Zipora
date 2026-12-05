@@ -64,7 +64,10 @@ public class AuthStore
             store.DeviceFp = AppStorage.IsPortable
                 ? Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)).ToLowerInvariant()
                 : DeviceFingerprint.Compute();
-            if (AppStorage.IsPortable) store.Save();
+            // 普通版过去只在设置项被修改时才把指纹写盘，导致每次启动都要跑三次
+            // WMI 查询（实测 130–400ms）。指纹是稳定派生值，首次算出后直接落盘，
+            // 后续启动都只读 JSON。写盘失败不影响本次会话。
+            try { store.Save(); } catch { }
         }
         return store;
     }

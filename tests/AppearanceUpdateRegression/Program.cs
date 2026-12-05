@@ -196,6 +196,127 @@ internal static class Program
             }, DispatcherPriority.ApplicationIdle);
             passwordDialog.ShowDialog();
             Expect(true, "password dialog opens with the saved-password picker on the right");
+
+            // 创建压缩包对话框：常用密码按钮必须与「显示密码」完全同款，
+            // 「加密文件名」只在 7z / 自解压时出现，其余格式整行收起。
+            var createDialog = new CreateArchiveDialog(true) { Owner = main };
+            createDialog.Loaded += (_, _) => createDialog.Dispatcher.BeginInvoke(() =>
+            {
+                var saved = (Wpf.Ui.Controls.Button)createDialog.FindName("SavedPasswordButton");
+                var passwordBox = (Wpf.Ui.Controls.PasswordBox)createDialog.FindName("PasswordBox");
+                var encryptCheck = (System.Windows.Controls.CheckBox)createDialog.FindName("EncryptArchiveCheck");
+                var formatBox = (System.Windows.Controls.ComboBox)createDialog.FindName("FormatBox");
+                var headersHost = (System.Windows.Controls.Border)createDialog.FindName("EncryptHeadersHost");
+                Expect(headersHost.Visibility == Visibility.Collapsed, "encrypt-headers row stays hidden before encryption");
+                encryptCheck.IsChecked = true;
+                createDialog.UpdateLayout();
+                PumpFor(320);
+                passwordBox.ApplyTemplate();
+                var reveal = FindChild<Wpf.Ui.Controls.Button>(passwordBox, "RevealButton");
+                Expect(saved.HorizontalAlignment == HorizontalAlignment.Right, "create dialog keeps the picker on the right edge");
+                Expect(saved.ActualWidth >= 24 && saved.ActualHeight >= 24, "create dialog picker keeps a full-size hit target");
+                Expect(reveal != null, "create dialog reveal button is present for comparison");
+                if (reveal != null)
+                {
+                    Expect(saved.ActualWidth == reveal.ActualWidth && saved.ActualHeight == reveal.ActualHeight,
+                        "create dialog picker matches the reveal button size");
+                    Expect(saved.CornerRadius == reveal.CornerRadius, "create dialog picker matches the reveal button radius");
+                    Expect(saved.MouseOverBackground?.ToString() == reveal.MouseOverBackground?.ToString(),
+                        "create dialog picker matches the reveal button hover wash");
+                    Expect(saved.PressedBackground?.ToString() == reveal.PressedBackground?.ToString(),
+                        "create dialog picker matches the reveal button pressed wash");
+                    var savedPoint = saved.TranslatePoint(new Point(0, 0), passwordBox);
+                    var revealPoint = reveal.TranslatePoint(new Point(0, 0), passwordBox);
+                    // 密码框在这里固定 34 高，两个按钮按各自容器居中；允许 2px 内的视觉偏差。
+                    Expect(Math.Abs(savedPoint.Y - revealPoint.Y) <= 2,
+                        $"create dialog picker is vertically aligned with the reveal button ({savedPoint.Y} vs {revealPoint.Y})");
+                    Expect(savedPoint.X + saved.ActualWidth <= revealPoint.X,
+                        "create dialog picker sits left of the reveal button without overlap");
+                }
+                Expect(headersHost.Visibility == Visibility.Visible, "7z shows the encrypt-headers row");
+                Expect(headersHost.ActualHeight > 5, "encrypt-headers row receives real height");
+                Capture(createDialog, Path.Combine(root, "create-dialog-7z.png"));
+                formatBox.SelectedIndex = 1; // zip
+                createDialog.UpdateLayout();
+                PumpFor(320);
+                Expect(headersHost.Visibility == Visibility.Collapsed, "zip hides the encrypt-headers row again");
+                Expect(headersHost.ActualHeight < 1, "hidden encrypt-headers row takes no layout space");
+                Capture(createDialog, Path.Combine(root, "create-dialog.png"));
+                createDialog.Close();
+            }, DispatcherPriority.ApplicationIdle);
+            createDialog.ShowDialog();
+            Expect(true, "create dialog opens with aligned controls and conditional headers option");
+
+            // 右键「压缩为 xxx.zip / xxx.7z」的命名：单个文件夹取自身名，单个文件去扩展名，
+            // 多选取所在文件夹名；目标已存在时自动加序号。
+            string compressRoot = Path.Combine(root, "compress-plan");
+            string folder = Path.Combine(compressRoot, "项目文件夹");
+            Directory.CreateDirectory(folder);
+            string file = Path.Combine(compressRoot, "资料.txt");
+            File.WriteAllText(file, "x");
+            Expect(Path.GetFileName(ExplorerCompressPlan.ResolveOutputPath(new[] { folder }, "zip")) == "项目文件夹.zip",
+                "single folder compresses to its own name");
+            Expect(Path.GetFileName(ExplorerCompressPlan.ResolveOutputPath(new[] { folder }, "7z")) == "项目文件夹.7z",
+                "single folder compresses to seven-zip name");
+            Expect(Path.GetFileName(ExplorerCompressPlan.ResolveOutputPath(new[] { file }, "zip")) == "资料.zip",
+                "single file drops its extension in the archive name");
+            Expect(Path.GetFileName(ExplorerCompressPlan.ResolveOutputPath(new[] { folder, file }, "zip")) == "compress-plan.zip",
+                "multi-selection uses the containing folder name");
+            File.WriteAllText(Path.Combine(compressRoot, "项目文件夹.zip"), "occupied");
+            Expect(Path.GetFileName(ExplorerCompressPlan.ResolveOutputPath(new[] { folder }, "zip")) == "项目文件夹 (1).zip",
+                "existing archive name is never overwritten");
+
+            // 创建进度窗口：独立弹窗展示百分比，任务完成后自动关闭。
+            var progressDialog = new CreateProgressDialog("测试归档.zip", async (ct, progress) =>
+            {
+                for (int i = 0; i <= 100; i += 5)
+                {
+                    progress.Report(i);
+                    await Task.Delay(100, ct);
+                }
+                return new ExtractResult(true, false, false, "创建完成。");
+            })
+            { Owner = main };
+            progressDialog.Loaded += (_, _) =>
+            {
+                // 轮询到进度真正推进后再断言，避免首次 JIT/布局耗时造成取样过早。
+                var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+                timer.Tick += (_, _) =>
+                {
+                    var bar = (System.Windows.Controls.ProgressBar)progressDialog.FindName("Progress");
+                    var pct = (System.Windows.Controls.TextBlock)progressDialog.FindName("PercentText");
+                    if (bar.Value <= 0 || bar.Value >= 100) return;
+                    timer.Stop();
+                    Expect(bar.Value > 0 && bar.Value < 100, "creation progress is visible while the task runs");
+                    Expect(pct.Text.EndsWith("%"), "creation progress shows a percentage");
+                    Capture(progressDialog, Path.Combine(root, "create-progress.png"));
+                };
+                timer.Start();
+            };
+            progressDialog.ShowDialog();
+            Expect(progressDialog.Result is { Success: true }, "creation progress closes with a successful result");
+
+            // 取消：关闭按钮等同中止，任务收到取消后返回 Cancelled。
+            var cancelDialog = new CreateProgressDialog("取消测试.zip", async (ct, progress) =>
+            {
+                progress.Report(10);
+                await Task.Delay(Timeout.Infinite, ct);
+                return new ExtractResult(true, false, false, "unreachable");
+            })
+            { Owner = main };
+            cancelDialog.Loaded += (_, _) =>
+            {
+                var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+                timer.Tick += (_, _) =>
+                {
+                    timer.Stop();
+                    var cancel = (System.Windows.Controls.Button)cancelDialog.FindName("CancelButton");
+                    cancel.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                };
+                timer.Start();
+            };
+            cancelDialog.ShowDialog();
+            Expect(cancelDialog.Result is { Cancelled: true }, "cancelling the creation dialog returns a cancelled result");
             main.Close();
             var large = BackgroundImages.Read(BackgroundImages.Save(ColorImage(0, 0, 255, 3000, 2000)));
             Expect(large.PixelWidth <= 2560 && large.PixelHeight <= 2560, "managed background is bounded for USB and memory usage");
@@ -352,6 +473,15 @@ internal static class Program
             if (nested != null) return nested;
         }
         return null;
+    }
+
+    private static void PumpFor(int milliseconds)
+    {
+        var frame = new DispatcherFrame();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(milliseconds) };
+        timer.Tick += (_, _) => { timer.Stop(); frame.Continue = false; };
+        timer.Start();
+        Dispatcher.PushFrame(frame);
     }
 
     private static void RespondToToggle(SettingsDialog settings, Wpf.Ui.Controls.ToggleSwitch toggle, bool accept)

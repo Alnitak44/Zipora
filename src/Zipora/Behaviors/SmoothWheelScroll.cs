@@ -33,8 +33,34 @@ public static class SmoothWheelScroll
         "AnimatedOffset", typeof(double), typeof(SmoothWheelScroll),
         new PropertyMetadata(0.0, (d, e) =>
         {
-            if (d is ScrollViewer viewer) viewer.ScrollToVerticalOffset((double)e.NewValue);
+            if (d is ScrollViewer viewer) viewer.ScrollToVerticalOffset(SnapToPixels(viewer, (double)e.NewValue));
         }));
+
+    /// <summary>
+    /// 缓动过程中偏移是小数，内容会被放到半像素位置：ClearType 被关掉、文字发虚，
+    /// 而且每帧都要重新光栅化。把偏移吸附到物理像素后，滚动仍然逐帧推进，
+    /// 但每一帧的落点都是整像素，文字保持锐利。
+    /// </summary>
+    private static double SnapToPixels(ScrollViewer viewer, double offset)
+    {
+        if (double.IsNaN(offset) || double.IsInfinity(offset)) return offset;
+        // 每帧只做一次字典查找；DPI 在滚动开始时刷新，避免动画里反复爬视觉树。
+        double scale = DpiScales.TryGetValue(viewer, out var cached) && cached[0] > 0
+            ? cached[0]
+            : VisualTreeHelper.GetDpi(viewer).DpiScaleY;
+        if (scale <= 0) scale = 1;
+        return Math.Round(offset * scale) / scale;
+    }
+
+    private static readonly ConditionalWeakTable<ScrollViewer, double[]> DpiScales = new();
+
+    private static void RefreshDpiScale(ScrollViewer viewer)
+    {
+        double scale = VisualTreeHelper.GetDpi(viewer).DpiScaleY;
+        if (scale <= 0) scale = 1;
+        if (DpiScales.TryGetValue(viewer, out var cached)) cached[0] = scale;
+        else DpiScales.Add(viewer, new[] { scale });
+    }
 
     private sealed class WheelState
     {
@@ -46,6 +72,10 @@ public static class SmoothWheelScroll
 
     private static readonly ConditionalWeakTable<ScrollViewer, WheelState> States = new();
 
+    /// <summary>宿主 → 已解析的滚动区域。模板重建后宿主仍相同，内部 ScrollViewer 会换新，
+    /// 所以命中缓存时还要确认它仍在宿主的视觉树里。</summary>
+    private static readonly ConditionalWeakTable<FrameworkElement, ScrollViewer> HostViewers = new();
+
     private static void OnEnabledChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
         if (d is not FrameworkElement host) return;
@@ -56,14 +86,31 @@ public static class SmoothWheelScroll
         host.PreviewMouseDown += Host_PreviewMouseDown;
     }
 
+    /// <summary>
+    /// 解析宿主对应的滚动区域。ListView 这类宿主每收到一格滚轮都要用一次，
+    /// 递归遍历视觉树在千行列表上是白白浪费，因此结果缓存在状态里；
+    /// 模板重建后旧实例会脱离视觉树，检测到这一点就重新解析。
+    /// </summary>
     private static ScrollViewer? ResolveScroller(FrameworkElement host)
-        => host as ScrollViewer ?? FindDescendant<ScrollViewer>(host);
+    {
+        if (host is ScrollViewer direct) return direct;
+        // 每格滚轮都会走这里。递归遍历视觉树在千行列表上并不便宜，
+        // 因此缓存解析结果；模板重建后旧实例会离开宿主视觉树，届时重新解析。
+        if (HostViewers.TryGetValue(host, out var cached) && host.IsAncestorOf(cached))
+            return cached;
+        var resolved = FindDescendant<ScrollViewer>(host);
+        if (resolved == null) return null;
+        HostViewers.Remove(host);
+        HostViewers.Add(host, resolved);
+        return resolved;
+    }
 
     /// <summary>供按钮触发的平滑滚动（如设置页目录跳转），同样受系统动画开关控制。</summary>
     public static void AnimateTo(ScrollViewer viewer, double target, int ms = 240)
     {
         target = Math.Clamp(target, 0, viewer.ScrollableHeight);
         double current = viewer.VerticalOffset;
+        RefreshDpiScale(viewer);
         viewer.BeginAnimation(AnimatedOffsetProperty, null);
         viewer.SetValue(AnimatedOffsetProperty, current);
         if (!Motion.Enabled || Math.Abs(target - current) < 0.5)
@@ -119,6 +166,7 @@ public static class SmoothWheelScroll
         int version = state.Version;
 
         double current = viewer.VerticalOffset;
+        RefreshDpiScale(viewer);
         viewer.BeginAnimation(AnimatedOffsetProperty, null);
         viewer.SetValue(AnimatedOffsetProperty, current);
         var animation = new DoubleAnimation(current, target, TimeSpan.FromMilliseconds(150))

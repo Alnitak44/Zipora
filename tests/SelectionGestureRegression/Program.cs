@@ -15,7 +15,7 @@ internal static class Program
     private static int _checks;
     private static Zipora.MainWindow _window = null!;
     private static ListView _list = null!;
-    private static ObservableCollection<ArchiveEntry> _entries = null!;
+    private static List<ArchiveEntry> _entries = null!;
     private static readonly BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
 
     [STAThread]
@@ -64,7 +64,9 @@ internal static class Program
             _window.PreviewMouseMove += (_, e) => e.Handled = true;
             app.MainWindow = _window;
             _list = (ListView)_window.FindName("FileList");
-            _entries = Field<ObservableCollection<ArchiveEntry>>("_visibleEntries");
+            // 生产代码的可见条目集合已从 ObservableCollection 换成 List
+            // （整体替换 ItemsSource 比逐条 Add 快约 3 倍），这里同样按 List 取用。
+            _entries = Field<List<ArchiveEntry>>("_visibleEntries");
             foreach (int index in Enumerable.Range(0, 3000))
                 _entries.Add(new ArchiveEntry { Path = (index % 5) switch
                 {
@@ -253,7 +255,7 @@ internal static class Program
             var wheelPoint = RowPoint(4, start.X + 80);
             Invoke("ScrollMarqueeWheel", wheelPoint, -120);
             Expect(viewer.VerticalOffset > 0, "wheel scrolls while marquee owns capture");
-            Expect(_list.SelectedItems.Cast<ArchiveEntry>().Select(_entries.IndexOf).Max() > 4,
+            Expect(_list.SelectedItems.Cast<ArchiveEntry>().Select(e => _entries.IndexOf(e)).Max() > 4,
                 "wheel scrolling extends the content-coordinate selection");
             Invoke("ScrollMarqueeWheel", wheelPoint, 120);
             Expect(viewer.VerticalOffset == 0, "opposite wheel restores scroll offset");
@@ -262,7 +264,7 @@ internal static class Program
         }
         for (int i = 0; i < 32; i++) Invoke("ScrollMarqueeAt", below);
         Expect(viewer.VerticalOffset > 300, "bottom-edge marquee auto-scrolls");
-        var selected = _list.SelectedItems.Cast<ArchiveEntry>().Select(_entries.IndexOf).OrderBy(i => i).ToArray();
+        var selected = _list.SelectedItems.Cast<ArchiveEntry>().Select(e => _entries.IndexOf(e)).OrderBy(i => i).ToArray();
         Expect(selected.Length > 15 && selected[0] == 2, "offscreen starting rows remain in the marquee");
         Expect(selected.SequenceEqual(Enumerable.Range(2, selected[^1] - 1)), "virtualized marquee contains every row without gaps");
         Expect(_list.ItemContainerGenerator.ContainerFromIndex(2) == null || !RowBounds(2).IntersectsWith(viewport),
@@ -324,7 +326,7 @@ internal static class Program
 
     private static void Selected(params int[] expected)
     {
-        var actual = _list.SelectedItems.Cast<ArchiveEntry>().Select(_entries.IndexOf).OrderBy(i => i).ToArray();
+        var actual = _list.SelectedItems.Cast<ArchiveEntry>().Select(e => _entries.IndexOf(e)).OrderBy(i => i).ToArray();
         Expect(actual.SequenceEqual(expected.OrderBy(i => i)), $"selection is [{string.Join(',', expected)}], actual [{string.Join(',', actual)}]");
     }
 
